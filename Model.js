@@ -59,6 +59,7 @@ function stateLabel(state) {
     case "mounting":   return "Mounting"
     case "failed":     return "Failed"
     case "needs-auth": return "Sign in"
+    case "locked":     return "Locked"
     default:           return "Off"
   }
 }
@@ -69,6 +70,7 @@ function stateGlyph(state) {
     case "mounting":   return GLYPH_MOUNTING
     case "failed":     return GLYPH_ALERT
     case "needs-auth": return GLYPH_ALERT
+    case "locked":     return GLYPH_ALERT
     default:           return GLYPH_STOPPED
   }
 }

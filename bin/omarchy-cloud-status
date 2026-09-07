@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Report cloud remote + mount state as JSON for the Omarchy Cloud plugin.
 
-Everything here is deliberately local and cheap: the config file is parsed
-directly rather than shelled out to, and mount state comes from
-/proc/self/mountinfo. The one network call in the whole plugin -- fetching
+Everything here is deliberately local and cheap: the config is read through
+`rclone config dump`, which costs one local process and no network, and mount
+state comes from /proc/self/mountinfo. The one network call in the whole
+plugin -- fetching
 storage usage -- lives behind `--with-quota` and a disk cache, because it costs
 a round trip per remote and the panel polls far too often to pay that.
 
@@ -12,7 +13,6 @@ Usage:
 """
 
 import argparse
-import configparser
 import json
 import os
 import re
@@ -88,6 +88,49 @@ def config_path():
     return config_home / "rclone" / "rclone.conf"
 
 
+def dump_config():
+    """Return the whole rclone config as a dict, or None if it can't be read.
+
+    Parsing rclone.conf directly breaks the moment the user encrypts it: an
+    encrypted config is a single base64 blob with no INI sections, so a direct
+    parse quietly yields zero remotes and the panel claims nothing is
+    connected while the mounts are running fine. rclone decrypts it for us.
+
+    --ask-password=false matters as much as the dump itself. This runs under
+    the shell with no terminal, so a password prompt would be an invisible
+    hang on a timer that fires every few seconds; the flag turns a locked
+    config into an immediate, reportable failure instead.
+    """
+    code, out = run(["rclone", "config", "dump", "--ask-password=false"], timeout=15)
+    if code != 0 or not out:
+        return None
+    try:
+        parsed = json.loads(out)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def config_encrypted(path):
+    """True when rclone.conf is an encrypted blob rather than plain INI.
+
+    Only consulted when the dump fails, to tell "your config is locked" apart
+    from "rclone is broken" -- the two need different advice.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("RCLONE_ENCRYPT_V"):
+                    return True
+                # The marker sits above every section, so the first section
+                # header means the file is plain.
+                if line.startswith("["):
+                    return False
+    except OSError:
+        return False
+    return False
+
+
 def managed_remote_names():
     """Remote IDs created by this plugin, derived from its per-remote files."""
     remote_dir = STATE_DIR / "remotes"
@@ -103,21 +146,16 @@ def managed_remote_names():
         return set()
 
 
-def read_remotes(path, managed_names):
-    """Parse managed remote names and types. Never returns secrets."""
-    if not path.exists() or not managed_names:
-        return []
-    parser = configparser.ConfigParser(interpolation=None)
-    try:
-        parser.read(path, encoding="utf-8")
-    except (OSError, configparser.Error):
+def read_remotes(config, managed_names):
+    """Pick managed remotes out of a config dump. Never returns secrets."""
+    if not config or not managed_names:
         return []
 
     remotes = []
-    for name in parser.sections():
-        if name not in managed_names:
+    for name, section in config.items():
+        if name not in managed_names or not isinstance(section, dict):
             continue
-        backend = parser[name].get("type", "")
+        backend = section.get("type", "")
         # Most browser-authenticated providers store `token`; iCloud's SRP/2FA
         # flow stores a trust token instead.
         auth_key = "trust_token" if backend == "iclouddrive" else "token"
@@ -130,7 +168,7 @@ def read_remotes(path, managed_names):
                 # back to what the user called it, which beats showing them the
                 # rclone backend id.
                 "label": PROVIDER_LABELS.get(backend, name),
-                "hasAuth": bool(parser[name].get(auth_key)),
+                "hasAuth": bool(section.get(auth_key)),
             }
         )
 
@@ -255,16 +293,12 @@ def last_failure(unit):
     return out.splitlines()[-1][:200] if out.splitlines() else ""
 
 
-def icloud_quota(name, rclone_config):
+def icloud_quota(name, config):
     """Fetch account-wide iCloud storage using rclone's authenticated cookies."""
-    parser = configparser.ConfigParser(interpolation=None)
-    try:
-        parser.read(rclone_config, encoding="utf-8")
-        if parser[name].get("type") != "iclouddrive":
-            return 0, 0, False
-        cookies = parser[name].get("cookies", "")
-    except (KeyError, OSError, configparser.Error):
+    section = (config or {}).get(name)
+    if not isinstance(section, dict) or section.get("type") != "iclouddrive":
         return 0, 0, False
+    cookies = section.get("cookies", "")
     if not cookies:
         return 0, 0, False
 
@@ -292,7 +326,7 @@ def icloud_quota(name, rclone_config):
         return 0, 0, False
 
 
-def quota(name, backend, max_age, rclone_config, refresh):
+def quota(name, backend, max_age, config, refresh):
     """Return cached quota, refreshing it from the provider when requested."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = CACHE_DIR / f"quota-{name}.json"
@@ -322,7 +356,7 @@ def quota(name, backend, max_age, rclone_config, refresh):
         except (ValueError, TypeError):
             pass
     if not known and backend == "iclouddrive":
-        used, total, known = icloud_quota(name, rclone_config)
+        used, total, known = icloud_quota(name, config)
 
     try:
         cache_file.write_text(
@@ -374,6 +408,7 @@ def main():
             "rcloneVersion": "",
             "mountRoot": str(root),
             "unitInstalled": False,
+            "configLocked": False,
             "remotes": [],
         }))
         return
@@ -384,8 +419,13 @@ def main():
         first = version_out.splitlines()[0].split()
         version = first[1] if len(first) > 1 else ""
 
-    rclone_config = config_path()
-    remotes = read_remotes(rclone_config, managed_remote_names())
+    config = dump_config()
+    # An encrypted config the password could not be fetched for is the one
+    # failure worth naming: the mounts themselves keep running from the
+    # credentials systemd already handed rclone, so silently reporting zero
+    # remotes would contradict what the user can see in their file manager.
+    config_locked = config is None and config_encrypted(config_path())
+    remotes = read_remotes(config, managed_remote_names())
     live = mounted_paths()
     states = unit_states([r["name"] for r in remotes])
 
@@ -427,7 +467,7 @@ def main():
                 name,
                 remote["type"],
                 args.quota_age,
-                rclone_config,
+                config,
                 refresh=args.with_quota,
             )
             row["usedBytes"] = used
@@ -444,6 +484,7 @@ def main():
         "rcloneVersion": version,
         "mountRoot": str(root),
         "unitInstalled": unit_installed,
+        "configLocked": config_locked,
         "remotes": rows,
     }))
 
