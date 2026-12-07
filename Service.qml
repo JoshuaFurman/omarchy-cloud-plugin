@@ -175,7 +175,7 @@ Item {
 
   function openInFiles(remote) {
     if (!remote || !remote.mountPath) return
-    Quickshell.execDetached(["uwsm-app", "--", "nautilus", Model.fileUri(remote.mountPath)])
+    Quickshell.execDetached(["uwsm-app", "--", "xdg-open", Model.fileUri(remote.mountPath)])
   }
 
   readonly property string termScript: scriptPath("omarchy-cloud-term")
