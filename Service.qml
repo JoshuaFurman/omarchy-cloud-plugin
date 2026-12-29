@@ -32,7 +32,14 @@ Item {
   property string lastError: ""
   property string actionStatus: ""
 
-  readonly property string aggregateState: Model.aggregateState(remotes)
+  // An encrypted rclone config that could not be unlocked. The remote list is
+  // empty in that state for a reason that has nothing to do with the user not
+  // having connected anything, so it must not read as "empty" anywhere.
+  property bool configLocked: false
+
+  readonly property string aggregateState: configLocked
+    ? "locked"
+    : Model.aggregateState(remotes)
   readonly property string barSummary: Model.barSummary(remotes)
   readonly property bool busy: statusProcess.running || controlProcess.running
 
@@ -105,6 +112,7 @@ Item {
     rcloneVersion = String(parsed.rcloneVersion || "")
     mountRoot = String(parsed.mountRoot || "")
     remotes = parsed.remotes || []
+    configLocked = parsed.configLocked === true
     lastError = ""
   }
 

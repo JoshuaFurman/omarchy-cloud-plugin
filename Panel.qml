@@ -36,6 +36,7 @@ Panel {
 
   readonly property var remotes: cloud ? cloud.remotes : []
   readonly property bool rcloneInstalled: cloud ? cloud.rcloneInstalled : true
+  readonly property bool configLocked: cloud ? cloud.configLocked : false
   readonly property int mountedCount: Model.mountedCount(remotes)
 
   // Focusable rows: one per remote, then the connect row. With rclone missing
@@ -48,6 +49,7 @@ Panel {
 
   readonly property string heroMeta: {
     if (!rcloneInstalled) return "rclone not installed"
+    if (configLocked) return "Config locked"
     if (remotes.length === 0) return "No services connected"
     if (mountedCount === remotes.length) return remotes.length === 1
       ? "1 service mounted"
@@ -307,7 +309,11 @@ Panel {
           Text {
             visible: root.rcloneInstalled && root.remotes.length === 0
             width: parent.width
-            text: "Connect Google Drive, Dropbox or OneDrive to browse it in Files."
+            // A locked config says nothing about whether services are
+            // connected, so inviting the user to connect one would be wrong.
+            text: root.configLocked
+              ? "Your rclone config is encrypted and could not be unlocked, so connected services cannot be listed. Mounts that are already running keep working."
+              : "Connect Google Drive, Dropbox or OneDrive to browse it in Files."
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.body

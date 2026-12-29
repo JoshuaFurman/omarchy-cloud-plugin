@@ -26,12 +26,13 @@ BarWidget {
   // merely off stays dim instead of shouting.
   readonly property color iconColor: {
     if (state === "failed") return Color.urgent
-    if (state === "needs-auth") return Color.accent
+    if (state === "needs-auth" || state === "locked") return Color.accent
     return defaultForeground
   }
 
   readonly property real iconOpacity: {
-    if (state === "mounted" || state === "failed" || state === "needs-auth") return 1.0
+    if (state === "mounted" || state === "failed" || state === "needs-auth"
+        || state === "locked") return 1.0
     if (state === "mounting") return 0.75
     return 0.55
   }
