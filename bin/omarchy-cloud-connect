@@ -282,6 +282,22 @@ create_remote() {
       ((config_status == 130)) && abort "Cancelled."
       abort "rclone could not create the remote. Try 'rclone config' by hand."
     fi
+  elif [[ "$PROVIDER_TYPE" == "onedrive" ]]; then
+    # OneDrive has a drive picker after sign-in whose default -- the first
+    # drive Microsoft returns -- is frequently wrong: an internal metadata
+    # drive on personal accounts (every query fails with "ObjectHandle is
+    # Invalid") or an arbitrary SharePoint library on business tenants. The
+    # state driver accepts rclone's defaults everywhere except that picker,
+    # which the user answers.
+    if run_drive_picker_config "$REMOTE_NAME" "${create_args[@]}"; then
+      :
+    else
+      local config_status=$?
+      cleanup_partial
+      CREATED_REMOTE=""
+      ((config_status == 130)) && abort "Cancelled."
+      abort "rclone could not create the remote. Try 'rclone config' by hand."
+    fi
   else
     # Custom backends need their provider-specific questions (host, bucket,
     # endpoint, credentials, and so on). --all asks those instead of silently
