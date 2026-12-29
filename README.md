@@ -5,7 +5,7 @@
 Mount Google Drive, Dropbox, OneDrive and other cloud storage as ordinary
 folders on Omarchy, with connection status in the bar.
 
-Files appear in Nautilus like any other folder — open, edit, save, delete.
+Files appear in your file manager like any other folder — open, edit, save, delete.
 Behind the scenes it is [rclone](https://rclone.org/) mounted through FUSE and
 supervised by systemd.
 
