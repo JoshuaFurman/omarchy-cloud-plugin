@@ -111,7 +111,22 @@ cmd_settings() {
   for pair in "$@"; do
     local key="${pair%%=*}" value="${pair#*=}"
     case "$key" in
-      MOUNT_ROOT|VFS_CACHE_MODE|CACHE_MAX_SIZE_GB) printf -v "$key" '%s' "$value" ;;
+      MOUNT_ROOT)
+        [[ -n "$value" && "$value" != *$'\n'* && "$value" != *$'\r'* ]] ||
+          die "invalid MOUNT_ROOT"
+        MOUNT_ROOT="$value"
+        ;;
+      VFS_CACHE_MODE)
+        case "$value" in
+          off|minimal|writes|full) VFS_CACHE_MODE="$value" ;;
+          *) die "invalid VFS_CACHE_MODE: $value" ;;
+        esac
+        ;;
+      CACHE_MAX_SIZE_GB)
+        [[ "$value" =~ ^[0-9]+$ ]] && ((value >= 1 && value <= 512)) ||
+          die "invalid CACHE_MAX_SIZE_GB: $value"
+        CACHE_MAX_SIZE_GB="$value"
+        ;;
       *) die "unknown setting: $key" ;;
     esac
   done

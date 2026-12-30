@@ -80,7 +80,7 @@ function stateGlyph(state) {
 function rowDetail(remote) {
   if (!remote) return ""
   if (remote.state === "failed" && remote.detail) return String(remote.detail)
-  if (remote.state === "needs-auth") return "Sign-in needed"
+  if (remote.state === "needs-auth") return remote.detail ? String(remote.detail) : "Sign-in needed"
   if (remote.state === "mounted") {
     var usage = usageText(remote)
     return usage !== "" ? usage : String(remote.mountPath || "")

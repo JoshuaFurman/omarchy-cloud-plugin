@@ -35,15 +35,25 @@ Click the cloud icon in the bar, then **Connect a service…**. A terminal opens
 and asks which provider to use, what to call the folder, and any credentials or
 provider-specific choices it needs.
 
-For another rclone backend, choose **Something else (guided by rclone)** and
-enter its backend name. rclone then asks the complete provider-specific set of
-questions; for example, SFTP asks for its host and user instead of silently
-creating an empty connection.
+- **Google Drive** supports both **My Drive** and **Shared Drives (Team
+  Drives)**, and lets you choose between full read/write access and a narrower
+  read-only scope (`drive.readonly`).
+- **OneDrive** presents a drive picker when your Microsoft account exposes
+  multiple drives (personal metadata drives or business SharePoint libraries).
+- **iCloud Drive** uses your regular Apple Account password and then asks for a
+  2FA code in the terminal.
+- **Existing rclone remotes** that you already configured with `rclone config`
+  appear as opt-in **Already in rclone: …** entries in the wizard so you can
+  adopt them without re-authenticating.
+- **Something else (guided by rclone)** asks for any other rclone backend name
+  and runs rclone's full provider-specific question flow (for example, SFTP
+  asks for its host and user instead of silently creating an empty connection).
 
-OAuth services sign in through your browser. iCloud uses your regular Apple
-Account password and then asks for a 2FA code in the terminal. When sign-in
-finishes, the folder is mounted, bookmarked in the Files sidebar, and set to
-mount again at every login.
+Secrets entered in the wizard or settings screen (Google `client_secret`, Apple
+Account passwords, and 2FA codes) are sent to an ephemeral `rclone rcd` over a
+private mode-`0700` Unix socket so they never appear in process arguments. When
+sign-in finishes, the folder is mounted, bookmarked in the Files sidebar, and
+set to mount again at every login.
 
 ## What it does to your system
 
@@ -78,9 +88,17 @@ initiated separately through Omarchy's package manager as described above.
 ## Things worth knowing
 
 **Deleting skips the desktop trash.** FUSE mounts have no trash directory, so
-Nautilus deletes go straight to the provider. Google Drive and Dropbox keep
-their own server-side trash, so files are usually recoverable there — but
-Ctrl+Z will not bring them back.
+deletes in your file manager go straight to the provider. Google Drive and
+Dropbox keep their own server-side trash, so files are usually recoverable
+there — but Ctrl+Z will not bring them back. You can switch any service to
+**Read-only** under **Settings → Mount access** if you only want to browse
+files safely.
+
+**Encrypted `rclone.conf` is supported.** Routine status polling reads remotes
+through `rclone config redacted --ask-password=false`, so secrets never enter
+the status script and an encrypted config unlocked via `RCLONE_PASSWORD_COMMAND`
+works seamlessly. If your config is encrypted and locked, the bar and panel
+report **Config locked** instead of claiming no services are connected.
 
 **This is a mount, not a sync client.** Files live in the cloud; the local
 cache is a convenience. Mounts stop when you log out. Recently opened files
@@ -117,6 +135,8 @@ Click the gear beside any connected service. Nothing chosen during setup is
 permanent:
 
 - **Google Docs handling** (Drive only) — the three options above
+- **Google credentials** (Drive only) — migrate to your own OAuth client ID
+- **Mount access** — switch between Read & write and Read-only (`--read-only`)
 - **Mount at login** — on or off
 - **Extra rclone flags** — anything from that backend's rclone page
 - **Disconnect this service** — unmount, delete the saved sign-in, drop the
@@ -199,11 +219,11 @@ it.
 
 ## Experimental support
 
-**iCloud Drive.** Connect it via **Something else** in the wizard (backend name
-`iclouddrive`). It requires your regular Apple Account password; app-specific
-passwords are rejected. rclone classifies this backend as experimental, and its
-trust token expires every 30 days. Until the plugin can schedule that renewal,
-reauthenticate manually with `omarchy-cloud-reconnect` as shown above.
+**iCloud Drive.** Choose **iCloud Drive** in the wizard. It requires your
+regular Apple Account password; app-specific passwords are rejected. rclone
+classifies this backend as experimental, and its trust token expires every 30
+days. When it lapses, the panel detects the expired session and offers **Sign
+in** to renew it (or run `omarchy-cloud-reconnect` from the terminal).
 
 rclone does not expose iCloud's storage quota, so the panel's slow usage refresh
 calls Apple's storage endpoint with the session cookie rclone already saved.

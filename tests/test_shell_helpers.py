@@ -283,7 +283,7 @@ esac
         self.executable(
             "rclone",
             """#!/bin/bash
-if [[ "$1" == "config" && "$2" == "show" ]]; then
+if [[ "$1" == "config" && "$2" == "redacted" ]]; then
   printf 'type = drive\\n'
   exit 0
 fi
@@ -291,6 +291,17 @@ printf 'rclone %s\\n' "$*" >>"$TEST_LOG"
 exit 0
 """,
         )
+        (wizard_bin / "omarchy-cloud-rclone-rc.py").write_text(
+            """#!/usr/bin/env python3
+import os, sys
+raw = sys.stdin.read()
+with open(os.environ["TEST_LOG"], "a", encoding="utf-8") as log:
+    log.write(f"rc argv={sys.argv[1:]!r} stdin={raw!r}\\n")
+print("{}")
+""",
+            encoding="utf-8",
+        )
+        (wizard_bin / "omarchy-cloud-rclone-rc.py").chmod(0o755)
         (wizard_bin / "omarchy-cloud-mount").write_text(
             """#!/bin/bash
 printf 'mount %s\\n' "$*" >>"$TEST_LOG"
@@ -310,13 +321,154 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         events = event_log.read_text(encoding="utf-8")
         self.assertIn("mount stop gdrive", events)
-        self.assertIn(
-            "rclone config update gdrive client_id=client-id "
-            "client_secret=client-secret config_refresh_token=false --no-output",
-            events,
-        )
+        self.assertIn("rc argv=['--kv', 'update', 'gdrive']", events)
+        self.assertIn("param:client_id=client-id", events)
+        self.assertIn("param:client_secret=client-secret", events)
+        self.assertIn("param:config_refresh_token=false", events)
+        self.assertNotIn("rclone config update", events)
         self.assertIn("rclone config reconnect gdrive:", events)
         self.assertIn("mount start gdrive", events)
+
+    def test_configure_can_toggle_read_only_mount_access(self):
+        self.managed_remote()
+        wizard_bin = self.root / "settings-bin"
+        wizard_bin.mkdir()
+        for name in ("omarchy-cloud-configure", "omarchy-cloud-ui.sh"):
+            shutil.copy2(REPO / "bin" / name, wizard_bin / name)
+
+        event_log = self.root / "events.log"
+        choose_count = self.root / "choose-count"
+        env = self.env | {
+            "TEST_LOG": str(event_log),
+            "CHOOSE_COUNT": str(choose_count),
+        }
+        self.executable(
+            "gum",
+            """#!/bin/bash
+case "$1" in
+  choose)
+    count=0
+    [[ -f "$CHOOSE_COUNT" ]] && count="$(<"$CHOOSE_COUNT")"
+    count=$((count + 1))
+    printf '%s' "$count" >"$CHOOSE_COUNT"
+    case "$count" in
+      1) printf '%s\\n' 'Mount access — Read & write' ;;
+      2) printf '%s\\n' 'Read-only' ;;
+      *) printf '%s\\n' 'Close' ;;
+    esac
+    ;;
+  style|spin) exit 0 ;;
+esac
+""",
+        )
+        self.executable(
+            "rclone",
+            """#!/bin/bash
+if [[ "$1" == "config" && "$2" == "redacted" ]]; then
+  printf 'type = dropbox\\n'
+  exit 0
+fi
+exit 0
+""",
+        )
+        (wizard_bin / "omarchy-cloud-mount").write_text(
+            "#!/bin/bash\nprintf 'mount %s\\n' \"$*\" >>\"$TEST_LOG\"\nexit 0\n",
+            encoding="utf-8",
+        )
+        (wizard_bin / "omarchy-cloud-mount").chmod(0o755)
+
+        result = self.run_script(
+            wizard_bin / "omarchy-cloud-configure", "gdrive", env=env
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        conf_text = (self.config / "omarchy-cloud/remotes/gdrive.conf").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("--read-only", conf_text)
+        self.assertIn("mount restart gdrive", event_log.read_text(encoding="utf-8"))
+
+    def test_settings_validates_inputs(self):
+        bad_mode = self.run_script(MOUNT, "settings", "VFS_CACHE_MODE=bogus")
+        self.assertNotEqual(bad_mode.returncode, 0)
+        bad_size = self.run_script(MOUNT, "settings", "CACHE_MAX_SIZE_GB=0")
+        self.assertNotEqual(bad_size.returncode, 0)
+        bad_root = self.run_script(MOUNT, "settings", "MOUNT_ROOT=/tmp/bad\ninjected")
+        self.assertNotEqual(bad_root.returncode, 0)
+
+        good = self.run_script(
+            MOUNT,
+            "settings",
+            "MOUNT_ROOT=~/MyCloud",
+            "VFS_CACHE_MODE=writes",
+            "CACHE_MAX_SIZE_GB=16",
+        )
+        self.assertEqual(good.returncode, 0, good.stderr)
+
+    def test_connect_can_adopt_existing_rclone_remote_safely(self):
+        wizard_bin = self.root / "wizard-bin"
+        wizard_bin.mkdir()
+        for name in (
+            "omarchy-cloud-connect",
+            "omarchy-cloud-ui.sh",
+            "omarchy-cloud-rclone-config.sh",
+        ):
+            shutil.copy2(REPO / "bin" / name, wizard_bin / name)
+
+        event_log = self.root / "events.log"
+        env = self.env | {"TEST_LOG": str(event_log)}
+        self.executable(
+            "gum",
+            """#!/bin/bash
+case "$1" in
+  choose)
+    offered="$(cat)"
+    if grep -q "Already in rclone: teamdrive" <<<"$offered"; then
+      printf '%s\\n' 'Already in rclone: teamdrive (Google Drive)'
+    else
+      printf '%s\\n' 'Open them in Google Docs (recommended)'
+    fi
+    ;;
+  confirm|style|spin) exit 0 ;;
+esac
+""",
+        )
+        self.executable(
+            "rclone",
+            """#!/bin/bash
+if [[ "$1" == "listremotes" && "$2" == "--long" ]]; then
+  printf 'teamdrive:       drive\\n'
+  exit 0
+fi
+if [[ "$1" == "config" && "$2" == "redacted" ]]; then
+  printf '[teamdrive]\\ntype = drive\\ntoken = XXX\\nteam_drive = TD123\\n'
+  exit 0
+fi
+printf 'rclone %s\\n' "$*" >>"$TEST_LOG"
+exit 1
+""",
+        )
+        (wizard_bin / "omarchy-cloud-mount").write_text(
+            "#!/bin/bash\nprintf 'mount %s\\n' \"$*\" >>\"$TEST_LOG\"\n",
+            encoding="utf-8",
+        )
+        (wizard_bin / "omarchy-cloud-mount").chmod(0o755)
+        (wizard_bin / "omarchy-cloud-bookmark").write_text(
+            "#!/bin/bash\nexit 0\n", encoding="utf-8"
+        )
+        (wizard_bin / "omarchy-cloud-bookmark").chmod(0o755)
+        self.executable("mountpoint", "#!/bin/bash\nexit 0\n")
+
+        result = self.run_script(wizard_bin / "omarchy-cloud-connect", env=env)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        events = event_log.read_text(encoding="utf-8")
+        self.assertNotIn("rclone config create", events)
+        self.assertNotIn("rclone config delete", events)
+        self.assertIn("mount enable teamdrive", events)
+        self.assertTrue(
+            (self.config / "omarchy-cloud/remotes/teamdrive.conf").is_file()
+        )
 
     def test_reconnect_stops_and_recovers_an_enabled_failed_unit(self):
         self.managed_remote()
@@ -338,7 +490,7 @@ exit 0
         self.executable(
             "rclone",
             """#!/bin/bash
-if [[ "$1" == "config" && "$2" == "show" ]]; then
+if [[ "$1" == "config" && "$2" == "redacted" ]]; then
   printf 'type = drive\\n'
   exit 0
 fi

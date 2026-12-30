@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -16,30 +17,30 @@ BarWidget {
   readonly property var cloud: bar && bar.shell ? bar.shell.serviceFor("furmware.cloud") : null
 
   readonly property var remotes: cloud ? cloud.remotes : []
-  readonly property string state: cloud ? cloud.aggregateState : "empty"
+  readonly property string cloudState: cloud ? cloud.aggregateState : "empty"
   readonly property bool showLabel: setting("showLabel", false) === true
 
-  readonly property color defaultForeground: bar ? bar.foreground : Color.foreground
+  readonly property color defaultForeground: bar ? bar.barForeground : Commons.Color.foreground
 
   // One icon stands for every connected service, so it shows the state that
   // most deserves attention rather than the most common one. Anything that is
   // merely off stays dim instead of shouting.
   readonly property color iconColor: {
-    if (state === "failed") return Color.urgent
-    if (state === "needs-auth" || state === "locked") return Color.accent
+    if (cloudState === "failed") return Commons.Color.urgent
+    if (cloudState === "needs-auth" || cloudState === "locked") return Commons.Color.accent
     return defaultForeground
   }
 
   readonly property real iconOpacity: {
-    if (state === "mounted" || state === "failed" || state === "needs-auth"
-        || state === "locked") return 1.0
-    if (state === "mounting") return 0.75
+    if (cloudState === "mounted" || cloudState === "failed" || cloudState === "needs-auth"
+        || cloudState === "locked") return 1.0
+    if (cloudState === "mounting") return 0.75
     return 0.55
   }
 
   readonly property string glyph: {
-    if (state === "empty") return Model.GLYPH_CLOUD
-    return Model.stateGlyph(state)
+    if (cloudState === "empty") return Model.GLYPH_CLOUD
+    return Model.stateGlyph(cloudState)
   }
 
   // The shell injects `settings` into widgets but not into services, so the
@@ -104,9 +105,8 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.showLabel && root.cloud && root.cloud.barSummary !== ""
-      ? root.glyph + "  " + root.cloud.barSummary
-      : root.glyph
+    text: root.glyph
+    labelText: root.showLabel && root.cloud ? root.cloud.barSummary : ""
     foreground: root.iconColor
     opacity: root.iconOpacity
     slotSize: Style.bar.statusSlot

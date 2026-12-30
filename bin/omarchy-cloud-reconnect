@@ -20,7 +20,7 @@ REMOTE_FILE="$CONFIG_DIR/remotes/$name.conf"
   bad "'$name' is not managed by furmware.cloud."
   exit 1
 }
-remote_type="$(rclone config show "$name" 2>/dev/null | awk -F' = ' '/^type/ {print $2; exit}')"
+remote_type="$(rclone config redacted "$name" 2>/dev/null | awk -F' = ' '/^type/ {print $2; exit}')"
 [[ -n "$remote_type" ]] || { bad "No connected service called '$name'."; exit 1; }
 
 uses_oauth() {
@@ -57,7 +57,7 @@ fi
 # all of their connection settings.
 status=0
 if [[ "$remote_type" == "iclouddrive" ]]; then
-  run_icloud_config "$name" config update "$name" || status=$?
+  run_icloud_config_update "$name" || status=$?
 elif uses_oauth "$remote_type"; then
   rclone config reconnect "$name:" || status=$?
 else

@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -29,8 +30,8 @@ Panel {
   // the popout coordinator compares against has to be the widget.
   readonly property var barIdentity: hostWidget || root
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
-  readonly property color urgent: bar ? bar.urgent : Color.urgent
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color urgent: bar ? bar.urgent : Commons.Color.urgent
   readonly property color dim: Qt.darker(foreground, 1.55)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
@@ -188,7 +189,7 @@ Panel {
 
   onRemotesChanged: clampCursor()
 
-  IpcHandler {
+  ShellIpc {
     target: root.ipcTarget
     function open(): void { root.openFromHotkey() }
     function close(): void { root.close() }
@@ -223,7 +224,7 @@ Panel {
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onTextKey: function(t) {
         if (t === "r" || t === "R") { if (root.cloud) root.cloud.refresh(true) }
-        else if (t === "n" || t === "N") { if (root.cloud) root.cloud.connectService() }
+        else if (t === "n" || t === "N") { root.connectService() }
         else if (t === "m" || t === "M") {
           if (root.cursorIndex < root.remotes.length && root.cloud)
             root.cloud.toggleMount(root.remotes[root.cursorIndex])
@@ -255,6 +256,7 @@ Panel {
             fontFamily: root.fontFamily
             iconComponent: Component {
               Text {
+                textFormat: Text.PlainText
                 text: Model.GLYPH_CLOUD
                 color: root.foreground
                 font.family: root.fontFamily
@@ -266,6 +268,7 @@ Panel {
           Text {
             visible: text !== ""
             width: parent.width
+            textFormat: Text.PlainText
             text: root.cloud
               ? (root.cloud.actionStatus !== "" ? root.cloud.actionStatus : root.cloud.lastError)
               : ""
@@ -309,6 +312,7 @@ Panel {
           Text {
             visible: root.rcloneInstalled && root.remotes.length === 0
             width: parent.width
+            textFormat: Text.PlainText
             // A locked config says nothing about whether services are
             // connected, so inviting the user to connect one would be wrong.
             text: root.configLocked
@@ -375,6 +379,7 @@ Panel {
       spacing: Style.space(8)
 
       Text {
+        textFormat: Text.PlainText
         text: actionRow.glyph
         color: root.foreground
         font.family: root.fontFamily
@@ -389,6 +394,7 @@ Panel {
 
         Text {
           Layout.fillWidth: true
+          textFormat: Text.PlainText
           text: actionRow.title
           color: root.foreground
           font.family: root.fontFamily
@@ -399,6 +405,7 @@ Panel {
         Text {
           Layout.fillWidth: true
           visible: actionRow.subtitle !== ""
+          textFormat: Text.PlainText
           text: actionRow.subtitle
           color: root.dim
           font.family: root.fontFamily
@@ -423,7 +430,7 @@ Panel {
     // problem and should not read like one.
     readonly property color stateColor: {
       if (isFailed) return root.urgent
-      if (needsAuth) return Color.accent
+      if (needsAuth) return Commons.Color.accent
       return root.dim
     }
 
@@ -451,6 +458,7 @@ Panel {
       spacing: Style.space(8)
 
       Text {
+        textFormat: Text.PlainText
         text: Model.stateGlyph(remoteRow.remoteState)
         color: remoteRow.stateColor
         opacity: remoteRow.isMounted ? 1.0 : 0.75
@@ -466,6 +474,7 @@ Panel {
 
         Text {
           Layout.fillWidth: true
+          textFormat: Text.PlainText
           text: remoteRow.remote ? String(remoteRow.remote.label || remoteRow.remote.name) : ""
           color: root.foreground
           font.family: root.fontFamily
@@ -475,6 +484,7 @@ Panel {
 
         Text {
           Layout.fillWidth: true
+          textFormat: Text.PlainText
           text: Model.rowDetail(remoteRow.remote)
           color: remoteRow.isFailed ? root.urgent : root.dim
           font.family: root.fontFamily
@@ -487,8 +497,9 @@ Panel {
       // rather than an icon nobody would guess the meaning of.
       Text {
         visible: remoteRow.needsAuth
+        textFormat: Text.PlainText
         text: "Sign in"
-        color: Color.accent
+        color: Commons.Color.accent
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
         Layout.alignment: Qt.AlignVCenter

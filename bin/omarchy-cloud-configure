@@ -28,7 +28,7 @@ REMOTE_NAME="${1:-}"
   exit 1
 }
 
-REMOTE_TYPE="$(rclone config show "$REMOTE_NAME" 2>/dev/null | awk -F' = ' '/^type/ {print $2; exit}')"
+REMOTE_TYPE="$(rclone config redacted "$REMOTE_NAME" 2>/dev/null | awk -F' = ' '/^type/ {print $2; exit}')"
 [[ -n "$REMOTE_TYPE" ]] || { bad "No connected service called '$REMOTE_NAME'."; exit 1; }
 
 label="$REMOTE_NAME"
@@ -107,6 +107,42 @@ configure_gdocs() {
 
 # ---------------------------------------------------------------- other bits
 
+access_current() {
+  case " $extra_flags " in
+    *" --read-only "*) echo "Read-only" ;;
+    *)                 echo "Read & write" ;;
+  esac
+}
+
+configure_access() {
+  heading "Mount access"
+  echo "Currently: $(access_current)"
+  echo
+  echo "Read-only mounts let you browse and open files while preventing any"
+  echo "accidental edits or deletions from reaching the cloud."
+  echo
+
+  local choice
+  choice="$(printf '%s\n' \
+    "Read & write" \
+    "Read-only" |
+    gum choose --header "")" || return 0
+
+  local kept
+  kept="$(sed -E 's/(^| )--read-only( |$)/ /g' <<<"$extra_flags" |
+    tr -s ' ' | sed 's/^ *//; s/ *$//')"
+
+  case "$choice" in
+    Read-only) extra_flags="$kept --read-only" ;;
+    *)         extra_flags="$kept" ;;
+  esac
+  extra_flags="$(sed 's/^ *//; s/ *$//' <<<"$extra_flags")"
+
+  save || { bad "Could not save the access setting."; return 0; }
+  remount || { bad "Saved, but the mount could not be restarted."; return 0; }
+  good "Saved."
+}
+
 configure_autostart() {
   local now="off"
   "$MOUNT" is-enabled "$REMOTE_NAME" 2>/dev/null && now="on"
@@ -135,7 +171,7 @@ configure_autostart() {
 # stop working during 2026 and has to move to its own credentials.
 credentials_current() {
   local id
-  id="$(rclone config show "$REMOTE_NAME" 2>/dev/null | awk -F' = ' '/^client_id/ {print $2; exit}')"
+  id="$(rclone config redacted "$REMOTE_NAME" 2>/dev/null | awk -F' = ' '/^client_id/ {print $2; exit}')"
   [[ -n "$id" ]] && echo "your own" || echo "rclone's shared (retiring during 2026)"
 }
 
@@ -162,12 +198,14 @@ configure_credentials() {
     return 0
   fi
 
-  rclone config update "$REMOTE_NAME" \
-    "client_id=$id" "client_secret=$secret" \
-    config_refresh_token=false --no-output >/dev/null || {
+  if ! printf 'param:client_id=%s\0param:client_secret=%s\0param:config_refresh_token=false\0opt-bool:nonInteractive=true\0' \
+      "$id" "$secret" |
+      python3 "$BIN_DIR/omarchy-cloud-rclone-rc.py" --kv update "$REMOTE_NAME" >/dev/null; then
+    unset secret
     bad "Could not save the credentials."
     return 0
-  }
+  fi
+  unset secret
 
   # New credentials mean the old token is worthless -- it was issued to the
   # previous client. Signing in again is required, not optional.
@@ -229,6 +267,7 @@ main() {
       options+=("Google Docs handling — $(gdocs_current)")
       options+=("Google credentials — $(credentials_current)")
     fi
+    options+=("Mount access — $(access_current)")
     options+=("Mount at login")
     options+=("Extra rclone flags")
     options+=("Disconnect this service")
@@ -240,6 +279,7 @@ main() {
     case "$choice" in
       "Google Docs handling"*)   configure_gdocs ;;
       "Google credentials"*)     configure_credentials ;;
+      "Mount access"*)           configure_access ;;
       "Mount at login")          configure_autostart ;;
       "Extra rclone flags")      configure_flags ;;
       "Disconnect this service") disconnect_service ;;

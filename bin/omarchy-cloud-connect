@@ -65,22 +65,82 @@ PROVIDER_LABEL=""
 PROVIDER_TYPE=""
 PROVIDER_DEFAULT_NAME=""
 CUSTOM_PROVIDER=false
+ADOPT_EXISTING=false
+
+provider_label_for() {
+  case "$1" in
+    drive)       echo "Google Drive" ;;
+    dropbox)     echo "Dropbox" ;;
+    onedrive)    echo "OneDrive" ;;
+    iclouddrive) echo "iCloud Drive" ;;
+    box)         echo "Box" ;;
+    pcloud)      echo "pCloud" ;;
+    mega)        echo "MEGA" ;;
+    s3)          echo "S3" ;;
+    b2)          echo "Backblaze B2" ;;
+    sftp)        echo "SFTP" ;;
+    webdav)      echo "WebDAV" ;;
+    koofr)       echo "Koofr" ;;
+    yandex)      echo "Yandex Disk" ;;
+    jottacloud)  echo "Jottacloud" ;;
+    *)           echo "$1" ;;
+  esac
+}
+
+# Remotes rclone already knows about that this plugin does not manage yet:
+# name<TAB>type per line. Opt-in only; never modified unless chosen.
+unmanaged_remotes() {
+  local line name type
+  while IFS= read -r line; do
+    name="${line%%:*}"
+    type="$(awk '{print $2}' <<<"$line")"
+    [[ -n "$name" && "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || continue
+    [[ -e "$REMOTE_DIR/$name.conf" || -L "$REMOTE_DIR/$name.conf" ]] && continue
+    printf '%s\t%s\n' "$name" "$type"
+  done < <(rclone listremotes --long 2>/dev/null)
+}
 
 choose_provider() {
   heading "Which service do you want to connect?"
 
+  local -a options=() adopt_names=() adopt_types=()
+  local name type
+  while IFS=$'\t' read -r name type; do
+    [[ -n "$name" ]] || continue
+    adopt_names+=("$name")
+    adopt_types+=("$type")
+    options+=("Already in rclone: $name ($(provider_label_for "$type"))")
+  done < <(unmanaged_remotes)
+
+  options+=(
+    "Google Drive"
+    "Dropbox"
+    "OneDrive"
+    "iCloud Drive"
+    "Something else (guided by rclone)"
+  )
+
   local choice
-  choice="$(printf '%s\n' \
-    "Google Drive" \
-    "Dropbox" \
-    "OneDrive" \
-    "Something else (guided by rclone)" |
-    gum choose --header "")" || abort "Cancelled."
+  choice="$(printf '%s\n' "${options[@]}" | gum choose --header "")" || abort "Cancelled."
 
   case "$choice" in
-    "Google Drive") PROVIDER_LABEL="Google Drive"; PROVIDER_TYPE="drive";    PROVIDER_DEFAULT_NAME="gdrive" ;;
-    "Dropbox")      PROVIDER_LABEL="Dropbox";      PROVIDER_TYPE="dropbox";  PROVIDER_DEFAULT_NAME="dropbox" ;;
-    "OneDrive")     PROVIDER_LABEL="OneDrive";     PROVIDER_TYPE="onedrive"; PROVIDER_DEFAULT_NAME="onedrive" ;;
+    "Already in rclone: "*)
+      local i
+      for i in "${!adopt_names[@]}"; do
+        [[ "$choice" == "Already in rclone: ${adopt_names[$i]} ("* ]] || continue
+        ADOPT_EXISTING=true
+        REMOTE_NAME="${adopt_names[$i]}"
+        PROVIDER_TYPE="${adopt_types[$i]}"
+        PROVIDER_LABEL="$(provider_label_for "$PROVIDER_TYPE")"
+        PROVIDER_DEFAULT_NAME="$REMOTE_NAME"
+        break
+      done
+      [[ "$ADOPT_EXISTING" == "true" ]] || abort "Could not identify the selected remote."
+      ;;
+    "Google Drive") PROVIDER_LABEL="Google Drive"; PROVIDER_TYPE="drive";       PROVIDER_DEFAULT_NAME="gdrive" ;;
+    "Dropbox")      PROVIDER_LABEL="Dropbox";      PROVIDER_TYPE="dropbox";     PROVIDER_DEFAULT_NAME="dropbox" ;;
+    "OneDrive")     PROVIDER_LABEL="OneDrive";     PROVIDER_TYPE="onedrive";    PROVIDER_DEFAULT_NAME="onedrive" ;;
+    "iCloud Drive") PROVIDER_LABEL="iCloud Drive"; PROVIDER_TYPE="iclouddrive"; PROVIDER_DEFAULT_NAME="icloud" ;;
     *)
       CUSTOM_PROVIDER=true
       heading "Another rclone backend"
@@ -89,7 +149,7 @@ choose_provider() {
       echo
       PROVIDER_TYPE="$(gum input --placeholder "backend name")" || abort "Cancelled."
       [[ -n "$PROVIDER_TYPE" ]] || abort "No backend given."
-      PROVIDER_LABEL="$PROVIDER_TYPE"
+      PROVIDER_LABEL="$(provider_label_for "$PROVIDER_TYPE")"
       PROVIDER_DEFAULT_NAME="$PROVIDER_TYPE"
       say "rclone will guide you through this backend's provider-specific questions."
       ;;
@@ -101,6 +161,8 @@ choose_provider() {
 REMOTE_NAME=""
 
 choose_name() {
+  [[ "$ADOPT_EXISTING" == "true" ]] && return 0
+
   heading "What should this folder be called?"
   echo "It becomes the folder name under your mount folder, so keep it short."
   echo
@@ -140,7 +202,7 @@ choose_name() {
 # "needs signing in" sends the user through the whole browser flow a second
 # time for no reason.
 has_token() {
-  rclone config show "$1" 2>/dev/null | grep -qE '^token = .+'
+  rclone config redacted "$1" 2>/dev/null | grep -qE '^token = .+'
 }
 
 # Backends that use OAuth prove themselves with a token. Everything else
@@ -154,7 +216,11 @@ uses_oauth() {
 }
 
 has_trust_token() {
-  rclone config show "$1" 2>/dev/null | grep -qE '^trust_token = .+'
+  rclone config redacted "$1" 2>/dev/null | grep -qE '^trust_token = .+'
+}
+
+has_drive_id() {
+  rclone config redacted "$1" 2>/dev/null | grep -qE '^drive_id = .+'
 }
 
 remote_works() {
@@ -164,6 +230,7 @@ remote_works() {
 connected() {
   case "$PROVIDER_TYPE" in
     iclouddrive) has_trust_token "$1" ;;
+    onedrive)    has_token "$1" && has_drive_id "$1" ;;
     *)
       if uses_oauth "$PROVIDER_TYPE"; then has_token "$1"
       else remote_works "$1"
@@ -174,38 +241,52 @@ connected() {
 
 CLIENT_ID=""
 CLIENT_SECRET=""
+DRIVE_SCOPE="drive"
+READ_ONLY_MOUNT=false
 APPLE_ID=""
-APPLE_PASSWORD_OBSCURED=""
+APPLE_PASSWORD=""
 
 # Google is retiring the credentials rclone ships with, so this is a real
 # decision rather than an advanced option, and it belongs in our own words --
 # rclone raises it mid-flow as a bare y/n whose default is "no", which aborts
 # the sign-in for anyone who just presses enter.
 choose_credentials() {
+  [[ "$ADOPT_EXISTING" == "true" ]] && return 0
+
   if [[ "$PROVIDER_TYPE" == "iclouddrive" ]]; then
     heading "Apple credentials"
     echo "iCloud uses your regular Apple Account password followed by 2FA."
-    echo "App-specific passwords are not accepted. Your password is obscured"
-    echo "before it is saved in rclone's configuration."
+    echo "App-specific passwords are not accepted. Your password is sent over"
+    echo "a private local socket and obscured before it is saved by rclone."
     echo
 
     APPLE_ID="$(gum input --placeholder "Apple ID")" || abort "Cancelled."
-    local apple_password
-    apple_password="$(gum input --password \
+    APPLE_PASSWORD="$(gum input --password \
       --placeholder "Apple Account password")" || abort "Cancelled."
-    if [[ -z "$APPLE_ID" || -z "$apple_password" ]]; then
+    if [[ -z "$APPLE_ID" || -z "$APPLE_PASSWORD" ]]; then
+      unset APPLE_PASSWORD
       abort "Both the Apple ID and password are required."
     fi
-
-    # Feed the password over stdin so the clear text never appears in the
-    # process list. rclone config create receives only its obscured form.
-    APPLE_PASSWORD_OBSCURED="$(rclone obscure - <<<"$apple_password")" ||
-      abort "Could not obscure the Apple password."
-    unset apple_password
     return 0
   fi
 
   [[ "$PROVIDER_TYPE" == "drive" ]] || return 0
+
+  heading "Google Drive access level"
+  echo "Read-only requests a narrower Google Drive scope and prevents edits or"
+  echo "deletions from reaching your Drive."
+  echo
+
+  local scope_choice
+  scope_choice="$(printf '%s\n' \
+    "Read & write (default)" \
+    "Read-only" |
+    gum choose --header "")" || abort "Cancelled."
+
+  if [[ "$scope_choice" == "Read-only" ]]; then
+    DRIVE_SCOPE="drive.readonly"
+    READ_ONLY_MOUNT=true
+  fi
 
   heading "Google credentials"
   echo "rclone ships shared Google credentials, but Google is retiring them:"
@@ -234,24 +315,45 @@ choose_credentials() {
       fi
       ;;
     *)
-      warn "rclone will ask you to confirm using its shared credentials."
-      warn "Answer y. You'll need to redo this before the end of 2026."
+      warn "Using rclone's shared credentials for now. You'll need your own before they retire."
       ;;
   esac
 }
 
+adopt_remote() {
+  heading "Adopting $REMOTE_NAME"
+  if connected "$REMOTE_NAME"; then
+    good "Verified existing remote '$REMOTE_NAME'."
+    return 0
+  fi
+
+  warn "'$REMOTE_NAME' is not signed in or could not be reached."
+  echo
+  gum confirm --default=false "Sign in to '$REMOTE_NAME' now?" || abort "Cancelled."
+
+  local retry_ok=false
+  if [[ "$PROVIDER_TYPE" == "iclouddrive" ]]; then
+    run_icloud_config_update "$REMOTE_NAME" && retry_ok=true
+  elif uses_oauth "$PROVIDER_TYPE"; then
+    rclone config reconnect "$REMOTE_NAME:" && retry_ok=true
+  else
+    rclone config update "$REMOTE_NAME" --all --no-output && retry_ok=true
+  fi
+  if [[ "$retry_ok" != "true" ]] || ! connected "$REMOTE_NAME"; then
+    abort "Sign-in did not complete. Your existing rclone remote was left untouched."
+  fi
+  good "Connected."
+}
+
 create_remote() {
+  if [[ "$ADOPT_EXISTING" == "true" ]]; then
+    adopt_remote
+    return 0
+  fi
+
   heading "Connecting $PROVIDER_LABEL"
 
   local -a create_args=(config create "$REMOTE_NAME" "$PROVIDER_TYPE")
-  # Ask for the whole drive rather than rclone's narrower default, so files
-  # created outside rclone are visible too.
-  [[ "$PROVIDER_TYPE" == "drive" ]] && create_args+=(scope=drive)
-  [[ -n "$CLIENT_ID" ]] && create_args+=("client_id=$CLIENT_ID")
-  [[ -n "$CLIENT_SECRET" ]] && create_args+=("client_secret=$CLIENT_SECRET")
-  if [[ "$PROVIDER_TYPE" == "iclouddrive" ]]; then
-    create_args+=("service=drive" "apple_id=$APPLE_ID" "password=$APPLE_PASSWORD_OBSCURED")
-  fi
 
   # Said before rclone starts, because OAuth backends open the browser the
   # moment they get there. Printing this afterwards describes something that
@@ -259,8 +361,6 @@ create_remote() {
   if uses_oauth "$PROVIDER_TYPE"; then
     echo "A browser window will open so you can sign in to $PROVIDER_LABEL."
     echo "Approve access, then come back here."
-    [[ "$PROVIDER_TYPE" == "drive" && -z "$CLIENT_ID" ]] &&
-      warn "First, rclone asks whether to use its shared credentials — answer y."
     echo
   elif [[ "$PROVIDER_TYPE" == "iclouddrive" ]]; then
     echo "Apple will send a verification prompt to a trusted device."
@@ -271,12 +371,20 @@ create_remote() {
   # A failed provider login can still leave a partial rclone entry behind.
   CREATED_REMOTE="$REMOTE_NAME"
   if [[ "$PROVIDER_TYPE" == "iclouddrive" ]]; then
-    # The password is already obscured. The state driver captures rclone's JSON
-    # responses so neither auth state nor credentials are printed.
-    if run_icloud_config "$REMOTE_NAME" "${create_args[@]}" --no-obscure; then
-      :
-    else
-      local config_status=$?
+    local config_status=0
+    run_icloud_config_create "$REMOTE_NAME" "$APPLE_ID" "$APPLE_PASSWORD" || config_status=$?
+    unset APPLE_PASSWORD
+    if ((config_status != 0)); then
+      cleanup_partial
+      CREATED_REMOTE=""
+      ((config_status == 130)) && abort "Cancelled."
+      abort "rclone could not create the remote. Try 'rclone config' by hand."
+    fi
+  elif [[ "$PROVIDER_TYPE" == "drive" ]]; then
+    local config_status=0
+    run_gdrive_config "$REMOTE_NAME" "$DRIVE_SCOPE" "$CLIENT_ID" "$CLIENT_SECRET" || config_status=$?
+    unset CLIENT_SECRET
+    if ((config_status != 0)); then
       cleanup_partial
       CREATED_REMOTE=""
       ((config_status == 130)) && abort "Cancelled."
@@ -328,7 +436,7 @@ create_remote() {
   # all provider-specific settings rather than accepting empty defaults.
   local retry_ok=false
   if [[ "$PROVIDER_TYPE" == "iclouddrive" ]]; then
-    run_icloud_config "$REMOTE_NAME" config update "$REMOTE_NAME" && retry_ok=true
+    run_icloud_config_update "$REMOTE_NAME" && retry_ok=true
   elif uses_oauth "$PROVIDER_TYPE"; then
     rclone config reconnect "$REMOTE_NAME:" && retry_ok=true
   else
@@ -347,13 +455,17 @@ create_remote() {
 EXTRA_FLAGS=""
 
 provider_options() {
-  [[ "$PROVIDER_TYPE" == "drive" ]] || return 0
+  if [[ "$PROVIDER_TYPE" == "drive" ]]; then
+    heading "Google Docs, Sheets and Slides"
+    echo "These aren't real files -- Drive only stores them online, so their size"
+    echo "is unknown until they're converted."
+    echo
+    EXTRA_FLAGS="$(choose_gdocs_mode)"
+  fi
 
-  heading "Google Docs, Sheets and Slides"
-  echo "These aren't real files -- Drive only stores them online, so their size"
-  echo "is unknown until they're converted."
-  echo
-  EXTRA_FLAGS="$(choose_gdocs_mode)"
+  if [[ "$READ_ONLY_MOUNT" == "true" ]]; then
+    EXTRA_FLAGS="${EXTRA_FLAGS:+$EXTRA_FLAGS }--read-only"
+  fi
 }
 
 # Shared with omarchy-cloud-configure so the wizard and the settings screen

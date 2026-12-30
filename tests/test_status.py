@@ -90,6 +90,7 @@ class ExpiredSignInTests(unittest.TestCase):
         with patch.object(status, "run", side_effect=AssertionError("journal read")):
             self.assertFalse(status.sign_in_expired({"invocation": ""}))
             self.assertFalse(status.sign_in_expired({}))
+            self.assertFalse(status.sign_in_expired({"invocation": "not-hex;rm -rf"}))
 
 
 class MountInfoTests(unittest.TestCase):
@@ -106,58 +107,85 @@ class MountInfoTests(unittest.TestCase):
 
 
 class ConfigReadingTests(unittest.TestCase):
-    """The config is read through rclone, so encryption stays invisible here.
-
-    Parsing rclone.conf directly used to return zero remotes for an encrypted
-    config -- the panel said "No services connected" while the mounts were up.
+    """The config is read through `rclone config redacted`, so encryption stays
+    invisible here and no secrets ever enter the status script on routine polls.
     """
 
-    DUMP = """{
-        "gdrive": {"type": "drive", "token": "{\\"access_token\\":\\"x\\"}"},
-        "onedrive": {"type": "onedrive", "token": "{}"},
-        "photos": {"type": "iclouddrive", "trust_token": "t"},
-        "scratch": {"type": "box"},
-        "unmanaged": {"type": "dropbox", "token": "{}"}
-    }"""
+    REDACTED = """\
+[gdrive]
+type = drive
+token = XXX
 
-    def test_dump_refuses_to_prompt_for_a_password(self):
+[onedrive]
+type = onedrive
+token = XXX
+drive_id = XXX
+
+[onedrive_incomplete]
+type = onedrive
+token = XXX
+
+[photos]
+type = iclouddrive
+trust_token = XXX
+
+[scratch]
+type = box
+
+[unmanaged]
+type = dropbox
+token = XXX
+### Double check the config for sensitive info before posting publicly
+"""
+
+    def test_redacted_refuses_to_prompt_for_a_password(self):
         commands = []
 
         def fake_run(command, timeout=5):
             commands.append(command)
-            return 0, self.DUMP
+            return 0, self.REDACTED
 
         with patch.object(status, "run", side_effect=fake_run):
-            config = status.dump_config()
+            config = status.read_redacted_config()
 
         self.assertEqual(
-            commands[0], ["rclone", "config", "dump", "--ask-password=false"]
+            commands[0], ["rclone", "config", "redacted", "--ask-password=false"]
         )
         self.assertIn("gdrive", config)
+        self.assertEqual(config["gdrive"]["token"], "XXX")
 
-    def test_dump_returns_none_when_rclone_cannot_read_the_config(self):
+    def test_redacted_handles_locked_empty_and_malformed_outputs(self):
         locked = (1, "CRITICAL: unable to decrypt configuration")
-        for outcome in (locked, (0, ""), (0, "not json"), (0, "[1, 2]")):
+        for outcome in (locked, (0, "not valid ini without section")):
             with self.subTest(outcome=outcome):
                 with patch.object(status, "run", return_value=outcome):
-                    self.assertIsNone(status.dump_config())
+                    self.assertIsNone(status.read_redacted_config())
 
-    def test_reads_managed_remotes_from_a_dump(self):
-        with patch.object(status, "run", return_value=(0, self.DUMP)):
-            config = status.dump_config()
+        for empty_out in ("", "; empty config\n### Double check\n"):
+            with self.subTest(empty_out=empty_out):
+                with patch.object(status, "run", return_value=(0, empty_out)):
+                    self.assertEqual(status.read_redacted_config(), {})
+
+    def test_reads_managed_remotes_from_redacted_config(self):
+        with patch.object(status, "run", return_value=(0, self.REDACTED)):
+            config = status.read_redacted_config()
 
         remotes = status.read_remotes(
-            config, {"gdrive", "onedrive", "photos", "scratch"}
+            config, {"gdrive", "onedrive", "onedrive_incomplete", "photos", "scratch"}
         )
         by_name = {r["name"]: r for r in remotes}
 
         # Unmanaged remotes stay out of the panel entirely.
         self.assertEqual(
-            set(by_name), {"gdrive", "onedrive", "photos", "scratch"}
+            set(by_name),
+            {"gdrive", "onedrive", "onedrive_incomplete", "photos", "scratch"},
         )
         self.assertEqual(by_name["gdrive"]["label"], "Google Drive")
         self.assertEqual(by_name["scratch"]["label"], "Box")
         self.assertTrue(by_name["gdrive"]["hasAuth"])
+        self.assertTrue(by_name["onedrive"]["hasAuth"])
+        # OneDrive without drive_id is not usable even if it has an OAuth token.
+        self.assertFalse(by_name["onedrive_incomplete"]["hasAuth"])
         # iCloud authenticates with a trust token rather than `token`.
         self.assertTrue(by_name["photos"]["hasAuth"])
         # A remote that never finished signing in must not look connected.
@@ -170,8 +198,8 @@ class ConfigReadingTests(unittest.TestCase):
 
     def test_two_accounts_on_one_provider_stay_distinguishable(self):
         config = {
-            "work": {"type": "drive", "token": "{}"},
-            "home": {"type": "drive", "token": "{}"},
+            "work": {"type": "drive", "token": "XXX"},
+            "home": {"type": "drive", "token": "XXX"},
         }
         labels = {
             r["name"]: r["label"]
@@ -183,22 +211,53 @@ class ConfigReadingTests(unittest.TestCase):
     def test_no_remotes_when_the_config_could_not_be_read(self):
         self.assertEqual(status.read_remotes(None, {"gdrive"}), [])
 
-    def test_icloud_cookies_come_from_the_dump(self):
-        config = {"photos": {"type": "iclouddrive", "cookies": "session=1"}}
-        with patch.object(status, "urllib") as fake_urllib:
+    def test_icloud_cookies_come_from_single_remote_show(self):
+        commands = []
+
+        def fake_run(command, timeout=5):
+            commands.append(command)
+            return 0, "[photos]\ntype = iclouddrive\ncookies = session=1\n"
+
+        with patch.object(status, "run", side_effect=fake_run), \
+             patch.object(status, "urllib") as fake_urllib:
             fake_urllib.request.Request.side_effect = RuntimeError("stop here")
             with self.assertRaises(RuntimeError):
-                status.icloud_quota("photos", config)
+                status.icloud_quota("photos")
             headers = fake_urllib.request.Request.call_args.kwargs["headers"]
+
+        self.assertEqual(
+            commands[0], ["rclone", "config", "show", "photos", "--ask-password=false"]
+        )
         self.assertEqual(headers["Cookie"], "session=1")
 
     def test_icloud_quota_is_skipped_without_a_usable_section(self):
-        for config in (None, {}, {"photos": {"type": "drive"}},
-                       {"photos": {"type": "iclouddrive"}}):
-            with self.subTest(config=config):
-                self.assertEqual(
-                    status.icloud_quota("photos", config), (0, 0, False)
-                )
+        for outcome in (
+            (1, ""),
+            (0, ""),
+            (0, "[photos]\ntype = drive\n"),
+            (0, "[photos]\ntype = iclouddrive\n"),
+        ):
+            with self.subTest(outcome=outcome):
+                with patch.object(status, "run", return_value=outcome):
+                    self.assertEqual(status.icloud_quota("photos"), (0, 0, False))
+
+    def test_icloud_quota_rejects_oversized_response(self):
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n):
+                return b"x" * n
+
+        with patch.object(
+            status,
+            "run",
+            return_value=(0, "[photos]\ntype = iclouddrive\ncookies = session=1\n"),
+        ), patch.object(status.urllib.request, "urlopen", return_value=FakeResp()):
+            self.assertEqual(status.icloud_quota("photos"), (0, 0, False))
 
 
 class EncryptedConfigDetectionTests(unittest.TestCase):
